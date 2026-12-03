@@ -2,7 +2,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 import hashlib
 import json
-import shutil
 import tempfile
 from . import __version__
 from .pairing import PairingError, validate_id
@@ -47,16 +46,14 @@ def prepare_run(pairs, config, run_name=None):
                                 'register_brightfield_to_roi', 'review_limbus_boundary',
                                 'segment_lyve_2d', 'skeletonize_2d', 'quantify_2d', 'export']}
     output_dir.mkdir(parents=True, exist_ok=True)
-    temporary = Path(tempfile.mkdtemp(prefix='preparing_', dir=output_dir))
-    try:
-        (temporary / 'input_manifest.json').write_text(json.dumps(document, indent=2) + '\n')
+    with tempfile.TemporaryDirectory(prefix='preparing_', dir=output_dir) as temporary:
+        staged = Path(temporary) / 'input_manifest.json'
+        staged.write_text(json.dumps(document, indent=2) + '\n')
         # Reserve a new directory atomically so an existing run is never replaced.
         destination.mkdir()
         try:
-            (temporary / 'input_manifest.json').rename(destination / 'input_manifest.json')
+            staged.rename(destination / 'input_manifest.json')
         except BaseException:
             destination.rmdir()
             raise
-    finally:
-        shutil.rmtree(temporary)
     return destination / 'input_manifest.json'

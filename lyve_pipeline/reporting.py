@@ -1,7 +1,6 @@
 """Final three-panel PDF and a single-sheet measurement workbook."""
 from collections import defaultdict
 import numpy as np
-from scipy import ndimage as ndi
 from PIL import Image, ImageDraw, ImageFont
 from reportlab.lib.pagesizes import A3, landscape
 from reportlab.lib.utils import ImageReader
@@ -39,20 +38,14 @@ def review_panels(bf, lyve, masks, px, display):
         if index == 2:
             # Draw after resizing so native-resolution lines stay visible in the PDF.
             # This changes display width only; the graph and measurements are untouched.
-            if 'skeleton_edges' in masks:
-                vertices = masks['skeleton_vertices_yx_pixels']
-                edges = masks['skeleton_edges']
-                xy = vertices[:, ::-1] * [sx, sy]
-                for a, b in edges:
-                    draw.line([tuple(xy[a]), tuple(xy[b])], fill=SKELETON_COLOR, width=SKELETON_WIDTH)
-                degree = np.bincount(edges.ravel(), minlength=len(vertices))
-                for x, y in xy[degree == 0]:
-                    draw.ellipse((x-1, y-1, x+1, y+1), fill=SKELETON_COLOR)
-            else:
-                # Historical thinning configurations have a raster instead of explicit edges.
-                small = Image.fromarray(masks['skeleton'].astype('uint8')*255).resize(image.size, Image.Resampling.BOX)
-                visible = ndi.binary_dilation(np.asarray(small) > 0)
-                image.paste(SKELETON_COLOR, mask=Image.fromarray(visible.astype('uint8')*255))
+            vertices = masks['skeleton_vertices_yx_pixels']
+            edges = masks['skeleton_edges']
+            xy = vertices[:, ::-1] * [sx, sy]
+            for a, b in edges:
+                draw.line([tuple(xy[a]), tuple(xy[b])], fill=SKELETON_COLOR, width=SKELETON_WIDTH)
+            degree = np.bincount(edges.ravel(), minlength=len(vertices))
+            for x, y in xy[degree == 0]:
+                draw.ellipse((x-1, y-1, x+1, y+1), fill=SKELETON_COLOR)
         draw.line(list(zip(masks['boundary_x'] * sx, np.arange(lyve.shape[0]) * sy)),
                   fill='cyan', width=2)
         bar_um = min(200, int(lyve.shape[1] * px / 3))
@@ -126,13 +119,10 @@ def write_workbook(path, rows):
         for column, key in enumerate(keys, 1):
             value = row.get('day') or sample_day(row['sample_id']) if key == 'day' else row[key]
             cell = sheet.cell(index, column, value)
+            cell.font = Font(name='Helvetica Neue', size=10, color='172B3A')
             cell.number_format = '0.0000' if 3 <= column <= 5 else '0' if column >= 6 else 'General'
             cell.alignment = Alignment(horizontal='right' if column >= 3 else 'left', vertical='center')
     last = 1 + len(rows)
-    for cells in sheet.iter_rows(min_row=1, max_row=last, min_col=1, max_col=7):
-        for cell in cells:
-            cell.font = Font(name='Helvetica Neue', size=10, color='172B3A')
-            cell.alignment = Alignment(horizontal=cell.alignment.horizontal, vertical='center')
     for cell in sheet[1]:
         cell.font = Font(name='Helvetica Neue', size=10, bold=True, color='172B3A')
         cell.fill = PatternFill('solid', fgColor='F2F2F2')

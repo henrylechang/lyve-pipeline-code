@@ -18,7 +18,7 @@ def boundary_arc_length_mm(points_um, roi_height_um, max_extension_um=0):
     return float(length / 1000)
 
 
-def measure(signal, inferred, boundary, valid, px, spur_um=20, boundary_length_mm=None,
+def measure(signal, inferred, boundary, valid, px, boundary_length_mm=None,
             skeleton_settings=None):
     xx = np.arange(signal.shape[1])[None, :]
     cornea = (xx > boundary[:, None]) & valid
@@ -26,7 +26,7 @@ def measure(signal, inferred, boundary, valid, px, spur_um=20, boundary_length_m
     inferred = inferred & cornea
     final = signal | inferred
     from .skeleton import compute, resolve_settings
-    skeleton_config = resolve_settings(skeleton_settings or {}, default_spur=spur_um)
+    skeleton_config = resolve_settings(skeleton_settings or {})
     skeleton, graph, skeleton_stats = compute(final, px, skeleton_config, boundary=boundary)
     area = np.count_nonzero(cornea) * px**2 / 1e6
     if area <= 0:

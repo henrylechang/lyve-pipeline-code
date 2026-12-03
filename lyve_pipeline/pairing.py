@@ -15,10 +15,6 @@ class ImagePair:
     brightfield: Path
     lyve: Path
 
-    def as_dict(self):
-        return {'sample_id': self.sample_id, 'brightfield': str(self.brightfield),
-                'lyve': str(self.lyve)}
-
 def image_stem(path):
     """Remove a supported image extension, case-insensitively."""
     for ext in IMAGE_EXTENSIONS:

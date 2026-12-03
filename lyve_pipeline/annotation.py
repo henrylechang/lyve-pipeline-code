@@ -41,18 +41,21 @@ def make_handler(state, folder, token):
     prefix = '/' + token + '/'
     state.setdefault('phase', 'drawing')
 
+    def curve_issues(curves):
+        issues = []
+        for frame in state['frames']:
+            key = frame['sample_id']
+            try:
+                validate_curves({key: curves[key]}, [frame])
+            except ValueError as exc:
+                issues.append({'sample_id': key, 'message': str(exc)})
+        return issues
+
     def status_document():
         result = {'phase': state['phase'], 'saved_path': str(folder / 'draft_boundaries.json'),
                   'message': state.get('message', '')}
         if state['phase'] == 'drawing' and state.get('curves'):
-            issues = []
-            for frame in state['frames']:
-                key = frame['sample_id']
-                try:
-                    validate_curves({key: state['curves'][key]}, [frame])
-                except ValueError as exc:
-                    issues.append({'sample_id': key, 'message': str(exc)})
-            result.update(issues=issues, draft_saved=True)
+            result.update(issues=curve_issues(state['curves']), draft_saved=True)
         if state.get('result_dir'):
             result.update(result_dir=str(state['result_dir']), review_url=prefix + 'results/Review.pdf',
                           workbook_url=prefix + 'results/Measurements.xlsx')
@@ -76,7 +79,9 @@ def make_handler(state, folder, token):
         def log_message(self, *args):
             pass
 
-        def respond(self, data, content_type, status=200):
+        def respond(self, data, content_type='application/json', status=200):
+            if content_type == 'application/json' and not isinstance(data, bytes):
+                data = json.dumps(data).encode()
             self.send_response(status)
             self.send_header('Content-Type', content_type)
             self.send_header('Content-Length', str(len(data)))
@@ -92,9 +97,9 @@ def make_handler(state, folder, token):
             if route == '':
                 self.respond(Path(__file__).with_name('boundary_editor.html').read_bytes(), 'text/html; charset=utf-8')
             elif route == 'data':
-                self.respond(json.dumps(state['frames']).encode(), 'application/json')
+                self.respond(state['frames'])
             elif route == 'status':
-                self.respond(json.dumps(status_document()).encode(), 'application/json')
+                self.respond(status_document())
             elif route.startswith('results/') and state.get('result_dir'):
                 root = state['result_dir']
                 file = (root / unquote(route[len('results/'):])).resolve()
@@ -124,28 +129,22 @@ def make_handler(state, folder, token):
                     if state['phase'] == 'analyzing':
                         raise ValueError('Analysis is still running')
                     state['closed'] = True
-                    self.respond(b'{"closed":true}', 'application/json')
+                    self.respond({'closed': True})
                     return
                 if state['phase'] in ['analyzing', 'complete']:
-                    self.respond(json.dumps({'error': 'This analysis has already started; your saved boundaries are protected.'}).encode(), 'application/json', 409)
+                    self.respond({'error': 'This analysis has already started; your saved boundaries are protected.'}, status=409)
                     return
                 document = save_draft(state, folder, curves)
                 curves = document['curves']
                 if self.path == prefix + 'draft':
-                    self.respond(json.dumps({'saved': True, 'saved_path': str(folder / 'draft_boundaries.json'),
-                                             'updated_utc': document['updated_utc']}).encode(), 'application/json')
+                    self.respond({'saved': True, 'saved_path': str(folder / 'draft_boundaries.json'),
+                                  'updated_utc': document['updated_utc']})
                     return
-                issues = []
-                for frame in state['frames']:
-                    key = frame['sample_id']
-                    try:
-                        validate_curves({key: curves[key]}, [frame])
-                    except ValueError as exc:
-                        issues.append({'sample_id': key, 'message': str(exc)})
+                issues = curve_issues(curves)
                 if issues:
                     update_status('drawing', 'All drawings are saved. Finish the listed boundaries before analysis.')
-                    self.respond(json.dumps({'saved': True, 'error': state['message'], 'issues': issues,
-                                             'saved_path': str(folder / 'draft_boundaries.json')}).encode(), 'application/json', 422)
+                    self.respond({'saved': True, 'error': state['message'], 'issues': issues,
+                                  'saved_path': str(folder / 'draft_boundaries.json')}, status=422)
                     return
                 for key, points in curves.items():
                     changed = points != state['settings']['samples'][key].get('boundary_points_um')
@@ -158,10 +157,10 @@ def make_handler(state, folder, token):
                 if state.get('analyze'):
                     state['worker'] = threading.Thread(target=analyze_saved, daemon=True)
                     state['worker'].start()
-                self.respond(json.dumps({'saved': True, 'phase': state['phase'],
-                                         'saved_path': str(folder / 'reviewed_analysis.json')}).encode(), 'application/json')
+                self.respond({'saved': True, 'phase': state['phase'],
+                              'saved_path': str(folder / 'reviewed_analysis.json')})
             except (ValueError, TypeError, OSError) as exc:
-                self.respond(json.dumps({'error': str(exc), 'saved': False}).encode(), 'application/json', 400)
+                self.respond({'error': str(exc), 'saved': False}, status=400)
 
     return Handler
 
@@ -198,9 +197,8 @@ def build_drawing_frame(bf, bm, lv, lm, sample, settings, folder, index, sample_
 
 def draw_boundaries(pairs, config, analysis_file, analyze=None):
     settings = load_analysis(analysis_file, [p.sample_id for p in pairs])
-    if settings['segmentation_backend'] == 'ilastik':
-        from .ilastik_backend import preflight
-        preflight(settings['ilastik'])
+    from .ilastik_backend import preflight
+    preflight(settings['ilastik'])
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S_%fZ')
     storage = config['output_dir'].parent / 'backups'
     folder = storage / 'boundary_drawings' / stamp

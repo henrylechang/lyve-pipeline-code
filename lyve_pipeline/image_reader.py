@@ -45,15 +45,3 @@ def read_image(path, stride=4, channel=None, role='lyve'):
                 source_sha256=info['source_sha256'], input_format='calibrated_tiff',
                 missing_fraction=float(1 - valid.mean()))
     return data, valid, meta
-
-
-def write_input_tiff(path, data, metadata, role, source_sha256):
-    """Save lossless native values, calibration, stage origin and tile coverage."""
-    path = Path(path)
-    if path.exists():
-        raise FileExistsError(path)
-    px = metadata['pixel_um']
-    tifffile.imwrite(path, data, photometric='minisblack',
-        resolution=(10000 / px[0], 10000 / px[1]), resolutionunit='CENTIMETER',
-        metadata={'axes': 'YX', 'lyve_pipeline': {'schema_version': 1,
-            'role': role, 'source_sha256': source_sha256, 'source_metadata': metadata}})

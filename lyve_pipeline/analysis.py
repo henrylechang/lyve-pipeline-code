@@ -54,15 +54,14 @@ def load_analysis(path, sample_ids):
         settings.setdefault(key, 4)
         if not isinstance(settings[key], int) or isinstance(settings[key], bool) or settings[key] < 1:
             raise ValueError(f'{key} must be a positive integer')
-    for key, defaults in [('boundary', BOUNDARY_DEFAULTS)]:
-        given = settings.get(key, {})
-        if set(given) - set(defaults):
-            raise ValueError(f'Unknown {key} parameter')
-        settings[key] = defaults | given
-        for k, v in settings[key].items():
-            values = v if isinstance(v, list) else [v]
-            if not values or not all(isinstance(x, (int, float)) and np.isfinite(x) and x >= 0 for x in values):
-                raise ValueError(f'Invalid {key}.{k}')
+    given = settings.get('boundary', {})
+    if set(given) - set(BOUNDARY_DEFAULTS):
+        raise ValueError('Unknown boundary parameter')
+    settings['boundary'] = BOUNDARY_DEFAULTS | given
+    for key, value in settings['boundary'].items():
+        values = value if isinstance(value, list) else [value]
+        if not values or not all(isinstance(x, (int, float)) and np.isfinite(x) and x >= 0 for x in values):
+            raise ValueError(f'Invalid boundary.{key}')
     settings.setdefault('display', {'brightfield': [30, 1030], 'lyve': [0, 128]})
     if set(settings['display']) != {'brightfield', 'lyve'}:
         raise ValueError('Display needs brightfield and lyve ranges')
@@ -74,11 +73,10 @@ def load_analysis(path, sample_ids):
     settings.setdefault('segmentation_backend', 'ilastik')
     if settings['segmentation_backend'] != 'ilastik':
         raise ValueError('This release uses the approved ilastik model')
-    if settings['segmentation_backend'] == 'ilastik':
-        from .ilastik_backend import resolve_settings
-        settings['ilastik'] = resolve_settings(settings.get('ilastik', {}))
-        if settings['analysis_stride'] != 1:
-            raise ValueError('ilastik requires analysis_stride=1 to preserve the model training resolution')
+    from .ilastik_backend import resolve_settings
+    settings['ilastik'] = resolve_settings(settings.get('ilastik', {}))
+    if settings['analysis_stride'] != 1:
+        raise ValueError('ilastik requires analysis_stride=1 to preserve the model training resolution')
     from .skeleton import resolve_settings
     settings['skeleton'] = resolve_settings(settings.get('skeleton', {}))
     from .mask_cleanup import validate_settings
@@ -110,18 +108,17 @@ def analyze_pair(pair, settings, runtime, inference_config, work):
     if np.any(boundary <= 0) or np.any(boundary >= w-1) or not np.isfinite(boundary).all():
         raise ValueError('Boundary must remain inside the image')
     from .ilastik_backend import segment
-    signal, fill, inference = segment(lyve, boundary, valid, px, side,
-                                     inference_config, runtime, work/pair.sample_id)
+    signal, _, inference = segment(lyve, boundary, valid, px, side,
+                                  inference_config, runtime, work/pair.sample_id)
     cleanup = {'enabled': False}
+    cornea = (np.arange(w)[None, :] > boundary[:, None]) & valid
     if settings['cleanup']['enabled']:
         from .mask_cleanup import clean_mask
-        cornea = (np.arange(w)[None, :] > boundary[:, None]) & valid
-        signal, _, cleanup = clean_mask((signal | fill) & cornea, cornea, px, settings['cleanup'])
+        signal, _, cleanup = clean_mask(signal & cornea, cornea, px, settings['cleanup'])
         cleanup['decision_counts'] = dict(Counter(c['decision'] for c in cleanup.pop('components')))
-        fill = np.zeros_like(signal)
     record = dict(orientation=side, shape=list(lyve.shape), pixel_um=px,
                   boundary_extension=extension_record, inference=inference, cleanup=cleanup)
-    data = dict(mask=(signal | fill) & valid & (np.arange(w)[None, :] > boundary[:, None]),
+    data = dict(mask=signal & cornea,
                 boundary=boundary, pixel_um=np.asarray(px), valid=valid,
                 brightfield=aligned, lyve=lyve,
                 boundary_length_mm=np.asarray(boundary_arc_length_mm(points, (h-1)*px, extension)))
