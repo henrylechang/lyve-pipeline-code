@@ -1,0 +1,8 @@
+{
+  "input_dir": "private/example",
+  "output_dir": "output_data",
+  "analysis_file": "private/analysis.json",
+  "pairs_file": null,
+  "recursive": false,
+  "analysis_mode": "maximum_projection_2d"
+}

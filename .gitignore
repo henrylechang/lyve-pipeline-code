@@ -1,0 +1,21 @@
+.venv/
+__pycache__/
+*.py[cod]
+.DS_Store
+output_data/
+backups/
+*.log
+
+# Models, images and results belong in the private repository.
+*.ilp
+*.tif
+*.tiff
+*.png
+*.jpg
+*.jpeg
+*.pdf
+*.xlsx
+!assets/example-skeleton.png
+input_data/
+model/
+example/
