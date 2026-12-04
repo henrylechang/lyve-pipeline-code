@@ -40,7 +40,7 @@ def discover_pairs(input_dir, recursive=False):
     input_dir = Path(input_dir).resolve()
     if not input_dir.is_dir():
         raise PairingError(f'Input folder does not exist: {input_dir}')
-    groups, errors = {}, []
+    groups = {}
     paths = input_dir.rglob('*') if recursive else input_dir.iterdir()
     for path in sorted(paths):
         if not path.is_file() or any(p.startswith('.') for p in path.relative_to(input_dir).parts):
@@ -48,35 +48,25 @@ def discover_pairs(input_dir, recursive=False):
         stem = image_stem(path)
         if stem is None:
             if path.suffix.casefold() in {'.png', '.jpg', '.jpeg'}:
-                errors.append(f'{path.name}: use calibrated TIFF files for this pipeline')
+                raise PairingError(f'{path.name}: use calibrated TIFF files for this pipeline')
             continue
         role = next((k for k, suffix in SUFFIXES.items() if stem.casefold().endswith(suffix)), None)
         if role is None:
-            errors.append(f'{path.name}: filename must end with _brightfield or _LYVE before the extension')
-            continue
-        sample = stem[:-len(SUFFIXES[role])]
-        try:
-            validate_id(sample)
-            _validate_file(path)
-        except PairingError as exc:
-            errors.append(str(exc))
-            continue
+            raise PairingError(f'{path.name}: filename must end with _brightfield or _LYVE before the extension')
+        sample = validate_id(stem[:-len(SUFFIXES[role])])
+        _validate_file(path)
         group = groups.setdefault(sample.casefold(), {'id': sample})
         if role in group:
-            errors.append(f'{sample}: duplicate {role} inputs: {group[role].name}, {path.name}')
-        else:
-            group[role] = path.resolve()
-            if role == 'brightfield':
-                group['id'] = sample
+            raise PairingError(f'{sample}: duplicate {role} inputs: {group[role].name}, {path.name}')
+        group[role] = path.resolve()
+        if role == 'brightfield':
+            group['id'] = sample
     pairs = []
     for _, group in sorted(groups.items()):
         missing = [role for role in SUFFIXES if role not in group]
         if missing:
-            errors.append(f'{group["id"]}: missing {", ".join(missing)} input')
-        else:
-            pairs.append(ImagePair(group['id'], group['brightfield'], group['lyve']))
-    if errors:
-        raise PairingError('\n'.join(errors))
+            raise PairingError(f'{group["id"]}: missing {", ".join(missing)} input')
+        pairs.append(ImagePair(group['id'], group['brightfield'], group['lyve']))
     if not pairs:
         raise PairingError('No image pairs found. Add sample1_brightfield.tiff and sample1_LYVE.tiff to input_data.')
     return pairs

@@ -1,10 +1,9 @@
-from datetime import datetime, timezone
 from pathlib import Path
 import hashlib
 import json
+import os
 import tempfile
-from . import __version__
-from .pairing import PairingError, validate_id
+from .pairing import PairingError
 
 def fingerprint(path):
     before = path.stat()
@@ -17,43 +16,26 @@ def fingerprint(path):
         raise PairingError(f'Input changed while being read: {path}')
     return {'path': str(path), 'bytes': after.st_size, 'sha256': digest.hexdigest()}
 
-def prepare_run(pairs, config, run_name=None):
-    """Prepare an auditable input manifest. This does not process image pixels."""
-    run_name = run_name or datetime.now(timezone.utc).strftime('run_%Y%m%dT%H%M%S_%fZ')
-    validate_id(run_name)
-    output_dir = config['output_dir']
-    destination = output_dir / run_name
-    if destination.exists():
-        raise PairingError(f'Run already exists; use a new run name: {destination}')
-    cache, rows = {}, []
-    for pair in pairs:
-        row = {'sample_id': pair.sample_id}
-        for role in ['brightfield', 'lyve']:
-            path = getattr(pair, role)
-            if path not in cache:
-                cache[path] = fingerprint(path)
-            row[role] = cache[path]
-        rows.append(row)
-    document = {'pipeline_version': __version__,
-                'created_utc': datetime.now(timezone.utc).isoformat(),
-                'status': 'inputs_paired',
-                'validation_scope': 'Filenames, pair completeness, file existence, sizes, and checksums; image metadata and pixel content not yet validated.',
-                'analysis_run': False,
-                'planned_analysis_mode': config['analysis_mode'],
-                'input_dir': str(config['input_dir']),
-                'pairs': rows,
-                'next_stages': ['read_image_metadata', 'maximum_intensity_projection_lyve_z',
-                                'register_brightfield_to_roi', 'review_limbus_boundary',
-                                'segment_lyve_2d', 'skeletonize_2d', 'quantify_2d', 'export']}
-    output_dir.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='preparing_', dir=output_dir) as temporary:
-        staged = Path(temporary) / 'input_manifest.json'
-        staged.write_text(json.dumps(document, indent=2) + '\n')
-        # Reserve a new directory atomically so an existing run is never replaced.
-        destination.mkdir()
-        try:
-            staged.rename(destination / 'input_manifest.json')
-        except BaseException:
-            destination.rmdir()
-            raise
-    return destination / 'input_manifest.json'
+def fingerprint_pairs(pairs):
+    """Hash each input once, including shared brightfield images."""
+    paths = {path for pair in pairs for path in (pair.brightfield, pair.lyve)}
+    files = {path: fingerprint(path) for path in paths}
+    return [dict(sample_id=p.sample_id, brightfield=files[p.brightfield], lyve=files[p.lyve])
+            for p in pairs]
+
+
+def atomic_json(path, data):
+    """Replace a JSON document only after its complete contents reach disk."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=path.name + '.', suffix='.tmp', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w') as stream:
+            json.dump(data, stream, indent=2, allow_nan=False)
+            stream.write('\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)

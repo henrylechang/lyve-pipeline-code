@@ -2,7 +2,18 @@
 import numpy as np
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
-from .teasar_backend import branch_counts
+
+
+def branch_counts(degree):
+    """Count nodes of degree >=3 and maximal paths in an acyclic graph.
+
+    Degree-2 nodes only subdivide a branch. Count each path once from its two
+    ends (endpoint or junction). Isolated degree-0 nodes contribute no branch.
+    Adjacent junction nodes remain distinct; no arbitrary merge radius is used.
+    """
+    junction = degree >= 3
+    path_ends = np.count_nonzero(degree == 1) + degree[junction].sum()
+    return int(junction.sum()), int(path_ends // 2)
 
 
 def remove_short_components(graph, px, minimum_um):

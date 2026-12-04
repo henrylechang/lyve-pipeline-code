@@ -36,6 +36,16 @@ def sample_brightfield(bf, bf_meta, lyve_meta, side, shape, pixel_um, u, v, stri
     return ndi.map_coordinates(bf.astype(np.float32), [y, x], order=1, mode='constant', cval=0)
 
 
+def register_pair(bf, bm, lv, lm, side, px, stride):
+    """Use the same orientation and brightfield sampling for drawing and analysis."""
+    if side == 'auto':
+        side = infer_side(bf, bm, lm, lv.shape, px, stride)
+    lyve = orient(lv, side)
+    yy, xx = np.indices(lyve.shape)
+    aligned = sample_brightfield(bf, bm, lm, side, lv.shape, px, xx * px, yy * px, stride)
+    return aligned, lyve, side
+
+
 def whole_brightfield_view(bf, bm, lm, side, roi_shape, roi_pixel_um, stride, preview_stride=4):
     """Whole stitched brightfield in the same physical (u,v) frame as the ROI."""
     step = bm['pixel_um'][0] * stride

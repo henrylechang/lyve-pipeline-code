@@ -13,7 +13,7 @@ import numpy as np
 from PIL import Image
 from .analysis import load_analysis, write_json
 from .image_reader import read_image
-from .geometry import orient, boundary_context, infer_side, sample_brightfield, whole_brightfield_view
+from .geometry import register_pair, boundary_context, whole_brightfield_view
 from .reporting import gray
 from .drawing_store import atomic_json, dataset_key, restore_draft, save_draft
 from .boundary import boundary_geometry
@@ -23,15 +23,11 @@ def validate_curves(curves, frames):
     if not isinstance(curves, dict) or set(curves) != {f['sample_id'] for f in frames}:
         raise ValueError('Draw a boundary for every sample')
     for f in frames:
-        points = np.asarray(curves[f['sample_id']], dtype=float)
-        if points.ndim != 2 or points.shape[1] != 2 or len(points) < 2 or not np.isfinite(points).all():
-            raise ValueError(f"{f['sample_id']}: add at least two boundary points")
-        if np.any(np.diff(points[:, 0]) <= 0):
-            raise ValueError('Boundary points must increase along the limbus')
-        extension=f.get('boundary_extension_max_um',0)
-        if points[0, 0] > extension or f['roi_height_um']-points[-1, 0] > extension:
-            raise ValueError(f"{f['sample_id']}: extend the curve to the top and bottom edges of the zoomed ROI")
-        spline,_,_=boundary_geometry(points,f['roi_height_um'],extension)
+        try:
+            spline, _, _ = boundary_geometry(curves[f['sample_id']], f['roi_height_um'],
+                                              f.get('boundary_extension_max_um', 0))
+        except ValueError as exc:
+            raise ValueError(f"{f['sample_id']}: redraw or extend the boundary. {exc}") from exc
         curve = spline(np.linspace(0, f['roi_height_um'], 2000))
         if np.any(curve <= 0) or np.any(curve >= f['roi_width_um']):
             raise ValueError(f"{f['sample_id']}: the boundary must stay inside the ROI")
@@ -152,11 +148,9 @@ def make_handler(state, folder, token):
                     if changed:
                         state['settings']['samples'][key]['boundary_origin'] = 'manual brightfield drawing'
                 atomic_json(folder / 'reviewed_analysis.json', state['settings'])
-                state['done'] = True
-                update_status('analyzing' if state.get('analyze') else 'saved', 'Boundaries saved. Analysis is running.' if state.get('analyze') else 'Boundaries saved.')
-                if state.get('analyze'):
-                    state['worker'] = threading.Thread(target=analyze_saved, daemon=True)
-                    state['worker'].start()
+                update_status('analyzing', 'Boundaries saved. Analysis is running.')
+                state['worker'] = threading.Thread(target=analyze_saved, daemon=True)
+                state['worker'].start()
                 self.respond({'saved': True, 'phase': state['phase'],
                               'saved_path': str(folder / 'reviewed_analysis.json')})
             except (ValueError, TypeError, OSError) as exc:
@@ -168,15 +162,10 @@ def make_handler(state, folder, token):
 def build_drawing_frame(bf, bm, lv, lm, sample, settings, folder, index, sample_id):
     """Export calibrated quadrant context, whole tissue, and both zoom channels."""
     px = lm['pixel_um'][0] * settings['analysis_stride']
-    if sample['limbus_side'] == 'auto':
-        sample['limbus_side'] = infer_side(bf, bm, lm, lv.shape, px, settings['brightfield_stride'])
-    side = sample['limbus_side']
+    registered, lyve, side = register_pair(bf, bm, lv, lm, sample['limbus_side'], px, settings['brightfield_stride'])
+    sample['limbus_side'] = side
     ctx, u, v = boundary_context(bf, bm, lm, side, lv.shape, px,
                                  settings['brightfield_stride'], settings['boundary'])
-    lyve = orient(lv, side)
-    yy, xx = np.indices(lyve.shape)
-    registered = sample_brightfield(bf, bm, lm, side, lv.shape, px, xx * px, yy * px,
-                                    settings['brightfield_stride'])
     whole, whole_coords = whole_brightfield_view(bf, bm, lm, side, lv.shape, px,
                                                 settings['brightfield_stride'])
     for name, array, limits in [('', ctx, settings['display']['brightfield']),
@@ -195,7 +184,7 @@ def build_drawing_frame(bf, bm, lv, lm, sample, settings, folder, index, sample_
             'boundary_extension_max_um': sample.get('boundary_extension_max_um',0)}
 
 
-def draw_boundaries(pairs, config, analysis_file, analyze=None):
+def draw_boundaries(pairs, config, analysis_file, analyze):
     settings = load_analysis(analysis_file, [p.sample_id for p in pairs])
     from .ilastik_backend import preflight
     preflight(settings['ilastik'])
@@ -213,15 +202,12 @@ def draw_boundaries(pairs, config, analysis_file, analyze=None):
     key = dataset_key(pairs, settings)
     draft_path = storage / 'boundary_drafts' / (key + '.json')
     restored = restore_draft(draft_path, key, [f['sample_id'] for f in frames])
-    if restored is not None:
-        for frame in frames:
-            frame['points'] = restored[frame['sample_id']]
-        print('Restored your saved boundary drafts.', flush=True)
-    write_json(folder / 'frames.json', frames)
-    state = {'frames': frames, 'settings': settings, 'done': False, 'closed': False,
+    state = {'frames': frames, 'settings': settings, 'closed': False,
              'dataset_key': key, 'draft_path': draft_path, 'analyze': analyze}
     if restored is not None:
         save_draft(state, folder, restored)
+        print('Restored your saved boundary drafts.', flush=True)
+    write_json(folder / 'frames.json', frames)
     token = secrets.token_urlsafe(24)
     server = HTTPServer(('127.0.0.1', 0), make_handler(state, folder, token))
     server.timeout = .5
@@ -229,9 +215,9 @@ def draw_boundaries(pairs, config, analysis_file, analyze=None):
     print(f'Draw boundaries in your browser: {url}', flush=True)
     webbrowser.open(url)
     try:
-        while not state['closed'] and not (state['done'] and analyze is None):
+        while not state['closed']:
             server.handle_request()
     finally:
         server.server_close()
     print(f"Saved drawings: {folder}", flush=True)
-    return state.get('result_dir') if analyze is not None else folder / 'reviewed_analysis.json'
+    return state.get('result_dir')

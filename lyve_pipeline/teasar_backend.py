@@ -7,8 +7,7 @@ Optional boundary targets are traced after the ordinary TEASAR tree.
 import kimimaro
 import numpy as np
 from scipy import ndimage as ndi
-from scipy.sparse import coo_matrix
-from scipy.sparse.csgraph import connected_components
+from .skeleton_cleanup import remove_short_components
 
 COMMON = dict(pdrf_scale=100000, pdrf_exponent=4,
               soma_detection_threshold=1e9, soma_acceptance_threshold=1e9,
@@ -16,18 +15,6 @@ COMMON = dict(pdrf_scale=100000, pdrf_exponent=4,
 OPTIONS = dict(dust_threshold=0, fix_branching=True, fix_borders=False,
                fill_holes=False, fix_avocados=False, progress=False, parallel=1,
                in_place=False)
-
-
-def branch_counts(degree):
-    """Count nodes of degree >=3 and maximal paths in an acyclic graph.
-
-    Degree-2 nodes only subdivide a branch. Count each path once from its two
-    ends (endpoint or junction). Isolated degree-0 nodes contribute no branch.
-    Adjacent junction nodes remain distinct; no arbitrary merge radius is used.
-    """
-    junction = degree >= 3
-    path_ends = np.count_nonzero(degree == 1) + degree[junction].sum()
-    return int(junction.sum()), int(path_ends // 2)
 
 
 def boundary_targets(mask, boundary, px, vertices, tolerance_um=2., min_contact_um=5.,
@@ -106,7 +93,8 @@ def _edge_coordinates(vertices, edges):
     return {tuple(sorted((tuple(vertices[a]), tuple(vertices[b])))) for a, b in edges}
 
 
-def extract(mask, px, profile, *, boundary=None, contact_tolerance_um=2., min_contact_um=5.):
+def extract(mask, px, profile, *, boundary=None, contact_tolerance_um=2., min_contact_um=5.,
+            min_component_length_um=0.):
     """Physical axes follow input order: row (Y), column (X), singleton Z."""
     labels = mask.astype('uint8')
     graphs = kimimaro.skeletonize(labels, teasar_params=COMMON | profile,
@@ -125,31 +113,26 @@ def extract(mask, px, profile, *, boundary=None, contact_tolerance_um=2., min_co
                 raise ValueError('Boundary extension changed an existing TEASAR path')
     if not np.array_equal(labels, mask):
         raise ValueError('Library modified its input mask')
-    raster = np.zeros_like(mask)
-    if len(vertices):
-        if not mask[vertices[:, 0], vertices[:, 1]].all():
-            raise ValueError('Centerline left approved vessel mask')
-        raster[vertices[:, 0], vertices[:, 1]] = True
+    if not mask[vertices[:, 0], vertices[:, 1]].all():
+        raise ValueError('Centerline left approved vessel mask')
     delta = vertices[edges[:, 1]] - vertices[edges[:, 0]]
     if len(delta) and np.max(np.abs(delta)) > 1:
         raise ValueError('Unexpected non-adjacent graph edge')
-    degree = np.bincount(edges.ravel(), minlength=len(vertices))
-    graph = coo_matrix((np.ones(len(edges)), (edges[:, 0], edges[:, 1])),
-                       shape=(len(vertices), len(vertices))).tocsr()
-    count = connected_components(graph, directed=False, return_labels=False) if len(vertices) else 0
+    graph, stats = remove_short_components(dict(vertices_yx_pixels=vertices, edges=edges, radius_um=radii),
+                                          px, min_component_length_um)
+    count = stats['cleanup']['input_components']
     mask_count = ndi.label(mask, np.ones((3, 3)))[1]
     if count != mask_count:
         raise ValueError(f'Component loss/split: {mask_count} input, {count} output')
     cycles = len(edges) - len(vertices) + count
     if cycles:
         raise ValueError('Unexpected cycle in TEASAR tree')
-    junctions, branches = branch_counts(degree)
-    stats = dict(length_mm=float(np.linalg.norm(delta, axis=1).sum()*px/1000),
-                 endpoints=int(np.count_nonzero(degree == 1)),
-                 junction_vertices=junctions, branches=branches,
-                 components=int(count), cycles=int(cycles))
+    stats['cycles'] = int(cycles)
     if boundary is not None:
         stats['boundary_contact_targets'] = len(targets)
         stats['baseline_edges_preserved'] = True
-    return raster, dict(vertices_yx_pixels=vertices, edges=edges, radius_um=radii), stats
+    raster = np.zeros_like(mask)
+    vertices = graph['vertices_yx_pixels']
+    raster[vertices[:, 0], vertices[:, 1]] = True
+    return raster, graph, stats
 

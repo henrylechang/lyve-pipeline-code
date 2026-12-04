@@ -2,41 +2,14 @@
 from datetime import datetime, timezone
 import hashlib
 import json
-import os
-from pathlib import Path
-import tempfile
 import numpy as np
-from .manifest import fingerprint
-
-
-def atomic_json(path, data):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(prefix=path.name + '.', suffix='.tmp', dir=path.parent)
-    try:
-        with os.fdopen(fd, 'w') as stream:
-            json.dump(data, stream, indent=2, allow_nan=False)
-            stream.write('\n')
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+from .manifest import atomic_json, fingerprint_pairs
 
 
 def dataset_key(pairs, settings):
-    files = {}
-    inputs = []
-    for pair in pairs:
-        record = {'sample_id': pair.sample_id,
-                  'limbus_side': settings['samples'][pair.sample_id]['limbus_side']}
-        for role in ['brightfield', 'lyve']:
-            path = getattr(pair, role)
-            if path not in files:
-                files[path] = fingerprint(path)['sha256']
-            record[role] = files[path]
-        inputs.append(record)
+    inputs = [dict(sample_id=r['sample_id'], limbus_side=settings['samples'][r['sample_id']]['limbus_side'],
+                   brightfield=r['brightfield']['sha256'], lyve=r['lyve']['sha256'])
+              for r in fingerprint_pairs(pairs)]
     geometry = {k: settings[k] for k in ['analysis_stride', 'brightfield_stride', 'lyve_channel']}
     return hashlib.sha256(json.dumps({'inputs': inputs, 'geometry': geometry}, sort_keys=True).encode()).hexdigest()
 

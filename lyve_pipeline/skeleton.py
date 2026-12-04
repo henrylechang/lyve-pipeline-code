@@ -39,19 +39,14 @@ def preflight(config):
 def compute(mask, px, config, boundary=None):
     preflight(config)
     from .teasar_backend import extract
-    from .skeleton_cleanup import remove_short_components
     preserve = config.get('preserve_boundary_contacts', False)
     if preserve and boundary is None:
         raise ValueError('Boundary-contact preservation requires the drawn boundary')
-    _, graph, stats = extract(mask, px, dict(scale=config['scale'], const=config['const_um']),
+    raster, graph, stats = extract(mask, px, dict(scale=config['scale'], const=config['const_um']),
         boundary=boundary if preserve else None,
         contact_tolerance_um=config.get('boundary_tolerance_um', 2.),
-        min_contact_um=config.get('boundary_min_contact_um', 5.))
-    graph, cleaned_stats = remove_short_components(graph, px, config.get('min_component_length_um', 0.))
-    stats.update(cleaned_stats)
-    raster = np.zeros_like(mask)
-    vertices = graph['vertices_yx_pixels']
-    raster[vertices[:, 0], vertices[:, 1]] = True
+        min_contact_um=config.get('boundary_min_contact_um', 5.),
+        min_component_length_um=config.get('min_component_length_um', 0.))
     return raster, {'skeleton_' + key: value for key, value in graph.items()}, {
         'skeleton_method': 'teasar', 'skeleton_length_definition': 'tree_centerline_graph_edges',
         'skeleton_length_mm': stats['length_mm'], 'skeleton_endpoints': stats['endpoints'],

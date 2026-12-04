@@ -10,18 +10,16 @@ import platform
 import shutil
 import numpy as np
 from .image_reader import read_image
-from .geometry import orient, sample_brightfield, infer_side
+from .geometry import orient, register_pair
 from .measurement import measure, boundary_arc_length_mm
 from .reporting import review_panels, write_pdf, write_workbook, sample_day
-from .manifest import prepare_run, fingerprint
+from .manifest import fingerprint, fingerprint_pairs, atomic_json as write_json
+from .pairing import validate_id
+from . import __version__
 from .boundary import boundary_geometry
 
 BOUNDARY_DEFAULTS = dict(context_step_um=5, context_margin_um=1800,
                          pigment_intensity_max=210, search_inward_um=800)
-
-
-def write_json(path, data):
-    path.write_text(json.dumps(data, indent=2, allow_nan=False) + '\n')
 
 
 def load_analysis(path, sample_ids):
@@ -93,14 +91,9 @@ def analyze_pair(pair, settings, runtime, inference_config, work):
     if str(lv.dtype) != settings['expected_lyve_dtype']:
         raise ValueError(f'{pair.sample_id}: LYVE dtype differs from the configured intensity scale')
     px = lm['pixel_um'][0] * settings['analysis_stride']
-    side = sample['limbus_side']
-    if side == 'auto':
-        side = infer_side(bf, bm, lm, lv.shape, px, settings['brightfield_stride'])
-    lyve, valid = orient(lv, side), orient(valid, side)
+    aligned, lyve, side = register_pair(bf, bm, lv, lm, sample['limbus_side'], px, settings['brightfield_stride'])
+    valid = orient(valid, side)
     h, w = lyve.shape
-    yy, xx = np.indices(lyve.shape)
-    aligned = sample_brightfield(bf, bm, lm, side, lv.shape, px,
-                                xx * px, yy * px, settings['brightfield_stride'])
     points = np.asarray(sample['boundary_points_um'], dtype=float)
     extension = sample.get('boundary_extension_max_um', 0)
     spline, _, extension_record = boundary_geometry(points, (h-1)*px, extension)
@@ -137,7 +130,7 @@ def quantify_cached(sample_id, data, settings, record, work):
     cache.mkdir(exist_ok=True)
     cache_path = cache/f'{sample_id}.npz'
     np.savez_compressed(cache_path, **data)
-    stats, masks = measure(mask, np.zeros_like(mask), boundary, data['valid'], px,
+    stats, masks = measure(mask, boundary, data['valid'], px,
         boundary_length_mm=float(data['boundary_length_mm']),
         skeleton_settings=settings['skeleton'])
     sample = settings['samples'][sample_id]
@@ -219,33 +212,23 @@ def run_analysis(pairs, config, analysis_file, run_name=None, skeleton_from=None
     else:
         from .ilastik_backend import preflight
         runtime = preflight(settings['ilastik'])
-    run_name = run_name or datetime.now(timezone.utc).strftime('run_%Y%m%dT%H%M%S_%fZ')
+    run_name = validate_id(run_name or datetime.now(timezone.utc).strftime('run_%Y%m%dT%H%M%S_%fZ'))
     destination = config['output_dir']/run_name
     if destination.exists():
         raise ValueError(f'Run already exists; use a new run name: {destination}')
-    records = config['output_dir'].parent/'backups'/'runs'
-    if source_manifest is None:
-        manifest_path = prepare_run(pairs, config | {'output_dir': records}, run_name)
+    manifest = dict(pipeline_version=__version__, created_utc=datetime.now(timezone.utc).isoformat(),
+                    status='running', output_dir=str(destination), samples={})
+    if source_manifest is not None:
+        manifest.update({k:copy.deepcopy(source_manifest[k]) for k in ('pairs', 'input_dir', 'ilastik')})
+        manifest.update(mode='skeleton_only', reused_run=fingerprint(skeleton_from/'input_manifest.json'))
     else:
-        from .pairing import validate_id
-        from . import __version__
-        validate_id(run_name)
-        folder = records/run_name
-        folder.mkdir(parents=True, exist_ok=False)
-        manifest_path = folder/'input_manifest.json'
-        reused = {k:copy.deepcopy(source_manifest[k]) for k in ('pairs','input_dir','ilastik')}
-        reused.update(pipeline_version=__version__, created_utc=datetime.now(timezone.utc).isoformat(),
-                      mode='skeleton_only', reused_run=fingerprint(skeleton_from/'input_manifest.json'))
-        write_json(manifest_path, reused)
-    folder = manifest_path.parent
-    manifest = json.loads(manifest_path.read_text())
-    manifest.update(status='running', analysis_run=True, output_dir=str(destination), samples={})
-    manifest.pop('next_stages', None)
-    manifest['validation_scope'] = 'Input/model hashes, calibrated image geometry and frozen processing; inspect the final review PDF.'
+        manifest.update(pairs=fingerprint_pairs(pairs), input_dir=str(config['input_dir']))
+    folder = config['output_dir'].parent/'backups'/'runs'/run_name
+    folder.mkdir(parents=True, exist_ok=False)
+    manifest_path = folder/'input_manifest.json'
     work = folder/'work'
-    work.mkdir()
     final = work/'final'
-    final.mkdir()
+    final.mkdir(parents=True)
     rows, items = [], []
     try:
         save_run_record(folder, pairs, config, settings, manifest)
