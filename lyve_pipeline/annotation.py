@@ -11,7 +11,7 @@ from urllib.parse import unquote
 import webbrowser
 import numpy as np
 from PIL import Image
-from .analysis import load_analysis, write_json
+from .config import load_analysis
 from .image_reader import read_image
 from .geometry import register_pair, boundary_context, whole_brightfield_view
 from .reporting import gray
@@ -207,7 +207,7 @@ def draw_boundaries(pairs, config, analysis_file, analyze):
     if restored is not None:
         save_draft(state, folder, restored)
         print('Restored your saved boundary drafts.', flush=True)
-    write_json(folder / 'frames.json', frames)
+    atomic_json(folder / 'frames.json', frames)
     token = secrets.token_urlsafe(24)
     server = HTTPServer(('127.0.0.1', 0), make_handler(state, folder, token))
     server.timeout = .5

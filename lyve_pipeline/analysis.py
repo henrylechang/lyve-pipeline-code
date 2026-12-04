@@ -10,6 +10,7 @@ import platform
 import shutil
 import numpy as np
 from .image_reader import read_image
+from .config import load_analysis
 from .geometry import orient, register_pair
 from .measurement import measure, boundary_arc_length_mm
 from .reporting import review_panels, write_pdf, write_workbook, sample_day
@@ -17,71 +18,6 @@ from .manifest import fingerprint, fingerprint_pairs, atomic_json as write_json
 from .pairing import validate_id
 from . import __version__
 from .boundary import boundary_geometry
-
-BOUNDARY_DEFAULTS = dict(context_step_um=5, context_margin_um=1800,
-                         pigment_intensity_max=210, search_inward_um=800)
-
-
-def load_analysis(path, sample_ids):
-    from .frozen_profile import expand_profile
-    settings = json.loads(Path(path).read_text())
-    if not isinstance(settings, dict):
-        raise ValueError('Analysis settings must be an object')
-    settings = expand_profile(settings)
-    allowed = {'analysis_stride', 'brightfield_stride', 'lyve_channel',
-               'boundary', 'display', 'samples', 'expected_lyve_dtype',
-               'segmentation_backend', 'ilastik', 'skeleton', 'cleanup', 'segmentation_profile'}
-    if not isinstance(settings, dict) or set(settings) - allowed:
-        raise ValueError('Unknown analysis setting')
-    if set(settings.get('samples', {})) != set(sample_ids):
-        raise ValueError('Analysis samples must match input sample IDs exactly')
-    for sample, record in settings['samples'].items():
-        record.setdefault('limbus_side', 'auto')
-        if set(record) - {'mouse', 'eye', 'condition', 'limbus_side', 'boundary_points_um', 'boundary_origin', 'boundary_extension_max_um'}:
-            raise ValueError(f'{sample}: unknown sample metadata field')
-        if not all(record.get(k) for k in ('mouse', 'eye', 'condition', 'limbus_side')):
-            raise ValueError(f'{sample}: supply mouse, eye, condition, limbus_side')
-        if record['condition'] not in ['Control', 'Treated'] or record['eye'] not in ['L', 'R']:
-            raise ValueError(f'{sample}: eye must be L/R and condition Control/Treated')
-        if record['limbus_side'] not in ['auto', 'top', 'bottom', 'left', 'right']:
-            raise ValueError(f'{sample}: invalid limbus_side')
-        extension = record.get('boundary_extension_max_um', 0)
-        if isinstance(extension, bool) or not isinstance(extension, (int,float)) or not np.isfinite(extension) or extension < 0:
-            raise ValueError('boundary_extension_max_um must be nonnegative')
-    for key in ('analysis_stride', 'brightfield_stride'):
-        settings.setdefault(key, 4)
-        if not isinstance(settings[key], int) or isinstance(settings[key], bool) or settings[key] < 1:
-            raise ValueError(f'{key} must be a positive integer')
-    given = settings.get('boundary', {})
-    if set(given) - set(BOUNDARY_DEFAULTS):
-        raise ValueError('Unknown boundary parameter')
-    settings['boundary'] = BOUNDARY_DEFAULTS | given
-    for key, value in settings['boundary'].items():
-        values = value if isinstance(value, list) else [value]
-        if not values or not all(isinstance(x, (int, float)) and np.isfinite(x) and x >= 0 for x in values):
-            raise ValueError(f'Invalid boundary.{key}')
-    settings.setdefault('display', {'brightfield': [30, 1030], 'lyve': [0, 128]})
-    if set(settings['display']) != {'brightfield', 'lyve'}:
-        raise ValueError('Display needs brightfield and lyve ranges')
-    for limits in settings['display'].values():
-        if len(limits) != 2 or not np.isfinite(limits).all() or limits[0] >= limits[1]:
-            raise ValueError('Display range must be finite and increasing')
-    settings.setdefault('expected_lyve_dtype', 'uint8')
-    settings.setdefault('lyve_channel', None)
-    settings.setdefault('segmentation_backend', 'ilastik')
-    if settings['segmentation_backend'] != 'ilastik':
-        raise ValueError('This release uses the approved ilastik model')
-    from .ilastik_backend import resolve_settings
-    settings['ilastik'] = resolve_settings(settings.get('ilastik', {}))
-    if settings['analysis_stride'] != 1:
-        raise ValueError('ilastik requires analysis_stride=1 to preserve the model training resolution')
-    from .skeleton import resolve_settings
-    settings['skeleton'] = resolve_settings(settings.get('skeleton', {}))
-    from .mask_cleanup import validate_settings
-    settings['cleanup'] = validate_settings(settings.get('cleanup', {}))
-    return settings
-
-
 
 def analyze_pair(pair, settings, runtime, inference_config, work):
     """Run approved pixel operations and save the mask checkpoint before TEASAR."""
